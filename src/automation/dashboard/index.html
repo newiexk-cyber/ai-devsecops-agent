@@ -106,6 +106,9 @@
                     <div class="search-control">
                         <input type="text" id="feedSearchInput" placeholder="Lọc tin theo từ khóa, CVE, mã độc..." class="search-input">
                     </div>
+                    <button id="btnQuickDemo" class="btn btn-primary btn-sm" style="background: linear-gradient(135deg, #059669 0%, #10b981 100%); font-weight: 700; border: 1px solid #34d399; box-shadow: 0 0 12px rgba(16,185,129,0.35);">
+                        ▶ Chạy 1-Click Demo &amp; Hành Động Khép Kín
+                    </button>
                 </div>
             </div>
 
@@ -244,6 +247,23 @@
                     <div class="xai-block" style="margin-top: 16px;">
                         <div class="block-label">KẾT QUẢ KIỂM THỬ SANDBOX (DƯƠNG TÍNH &amp; MẪU SẠCH):</div>
                         <div id="skillSandboxReportBox" class="reasoning-steps"></div>
+                    </div>
+
+                    <!-- LIVE ACTION DEFENSE & ENFORCEMENT ENGINE -->
+                    <div class="xai-block" style="margin-top: 20px; border-top: 1px dashed var(--border-color); padding-top: 16px;">
+                        <div class="card-section-header" style="margin-bottom: 12px;">
+                            <div class="block-label" style="font-size: 0.95rem; color: #10b981;">
+                                🛡️ HÀNH ĐỘNG PHÒNG THỦ THỰC THI (DEFENSE ACTIONS &amp; LIVE ENFORCEMENT)
+                            </div>
+                            <div class="skill-header-actions">
+                                <button id="btnExecuteAllActions" class="btn btn-primary btn-xs">
+                                    ⚡ Thực thi Tất cả Hành động trong Sandbox
+                                </button>
+                            </div>
+                        </div>
+                        <div id="defenseActionsContainer" class="defense-actions-list">
+                            <!-- Populated dynamically: Network Firewall, DNS Sinkhole, Endpoint Quarantine -->
+                        </div>
                     </div>
                 </div>
             </div>
@@ -407,13 +427,16 @@
 
             <div class="architecture-doc-card">
                 <div class="arch-doc-header">
-                    <h4>Nhật ký Tiến độ Tuần 1 – Tuần 4 (Đồng bộ Git: docs/weekly_logs/)</h4>
+                    <h4>Nhật ký Tiến độ Tuần 1 – Tuần 7 (Đồng bộ Git: docs/weekly_logs/)</h4>
                 </div>
                 <ul class="weekly-summary-list">
                     <li><strong>Tuần 1:</strong> Khảo sát quy trình CTI, thiết lập repo Git, định nghĩa schema chung <code>shared/schemas.py</code>.</li>
                     <li><strong>Tuần 2:</strong> Hoàn thiện collector RSS/CISA KEV, SQLite cache, tích hợp Shodan/OpenPhish/MalwareBazaar/VirusTotal/AbuseIPDB.</li>
                     <li><strong>Tuần 3:</strong> Khử trùng lặp crawler, thêm cache CISA KEV chống timeout, sửa các lỗ hổng P0 (loại bỏ dữ liệu giả fallback, validate CVE/AST).</li>
                     <li><strong>Tuần 4:</strong> Chốt đúng trọng tâm CTI thuần &amp; sinh Agent Skill (bỏ SAST/hardcoded catalog), cài Ollama cục bộ (<code>qwen2.5:3b</code>), dựng bộ 50 bài thật + giao diện gán nhãn tay &amp; benchmark Precision/Recall/F1.</li>
+                    <li><strong>Tuần 5:</strong> Xây dựng tác tử rà soát Hunter Agent và môi trường Sandbox thử nghiệm, tích hợp Local LLM cục bộ (Ollama), hiện thực hóa động cơ nạp động Agent Skill Python.</li>
+                    <li><strong>Tuần 6:</strong> Phát triển giao diện SOC Dashboard trực quan bằng FastAPI, Server-Sent Events (SSE) theo dõi thời gian thực, tích hợp bản đồ nhiệt kỹ thuật MITRE và giải trình XAI Grounding.</li>
+                    <li><strong>Tuần 7:</strong> Hoàn thiện Module Hành Động Phòng Thủ Tức Thì (Live Action Defense &amp; Sandbox Enforcement): Chặn tường lửa (iptables/Windows Firewall), DNS Sinkhole, cách ly tệp mã độc (File Hash Quarantine), kích hoạt cảnh báo SIEM, kiểm toán audit trail và hoàn tác (Rollback) 1-click; chạy Benchmark 50 bài báo thật.</li>
                 </ul>
             </div>
         </main>

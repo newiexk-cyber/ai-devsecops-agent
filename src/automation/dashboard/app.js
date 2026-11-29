@@ -12,6 +12,7 @@ const state = {
     selectedArticle: null,
     currentReport: null,
     currentSkill: null,
+    currentActions: [],
     currentSchemaTab: 'python',
     corpus: [],
     selectedCorpusArticle: null,
@@ -82,6 +83,12 @@ function bindEvents() {
 
     const btnAnalyze = document.getElementById('btnRunAnalysis');
     if (btnAnalyze) btnAnalyze.addEventListener('click', runAnalysis);
+
+    const btnQuickDemo = document.getElementById('btnQuickDemo');
+    if (btnQuickDemo) btnQuickDemo.addEventListener('click', runQuickDemo);
+
+    const btnExecAll = document.getElementById('btnExecuteAllActions');
+    if (btnExecAll) btnExecAll.addEventListener('click', executeAllActionsInSandbox);
 
     const btnGoSkill = document.getElementById('btnGoToSkillStudio');
     if (btnGoSkill) btnGoSkill.addEventListener('click', () => switchTab('tab-skill-studio'));
@@ -328,8 +335,10 @@ async function runAnalysis() {
 
         state.currentReport = data.report;
         state.currentSkill = data.agent_skill;
+        state.currentActions = data.defensive_actions || [];
         renderAnalysisReport(data.report);
         renderSkillStudio(data.agent_skill);
+        renderDefenseActions(state.currentActions);
         showToast(`Phân tích xong (${data.report.analysis_mode})!`);
         await Promise.all([loadFeeds(), refreshSystemStatus()]);
     } catch (err) {
@@ -415,6 +424,9 @@ function renderSkillStudio(skill) {
 
     renderSkillCode();
     renderSandboxVerification(skill.verification);
+    if (state.currentActions && state.currentActions.length) {
+        renderDefenseActions(state.currentActions);
+    }
 }
 
 function renderSkillCode() {
@@ -459,6 +471,154 @@ async function verifyCurrentSkillSandbox() {
         showToast(`Kiểm chứng Sandbox: ${data.verification.execution_status}`);
     } catch (err) {
         showToast('Lỗi khi kiểm chứng sandbox.');
+    }
+}
+
+async function runQuickDemo() {
+    const btn = document.getElementById('btnQuickDemo');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang chạy Demo Khép Kín (LLM + Skill + Sandbox + Actions)...';
+    }
+    try {
+        const mode = document.getElementById('selectAnalyzeMode').value;
+        const res = await fetch('/api/demo/quick-run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: mode }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.detail || 'Demo thất bại');
+            return;
+        }
+
+        state.currentReport = data.report;
+        state.currentSkill = data.agent_skill;
+        state.currentActions = data.executed_actions || [];
+
+        renderAnalysisReport(data.report);
+        renderSkillStudio(data.agent_skill);
+        renderDefenseActions(state.currentActions);
+
+        showToast('▶ ' + data.summary);
+        await Promise.all([loadFeeds(), refreshSystemStatus()]);
+    } catch (err) {
+        showToast('Lỗi khi chạy Demo: ' + err.message);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '▶ Chạy 1-Click Demo & Hành Động Khép Kín';
+        }
+    }
+}
+
+function renderDefenseActions(actions) {
+    const container = document.getElementById('defenseActionsContainer');
+    if (!container) return;
+
+    if (!actions || !actions.length) {
+        container.innerHTML = '<div class="reasoning-step">Chưa có hành động phòng thủ nào được lập kế hoạch cho báo cáo này.</div>';
+        return;
+    }
+
+    container.innerHTML = actions.map(act => {
+        let typeCls = 'action-type-net';
+        let typeIcon = '🌐';
+        let typeTitle = 'Tường lửa Mạng';
+        if (act.action_type === 'DNS_SINKHOLE') {
+            typeCls = 'action-type-dns';
+            typeIcon = '🎯';
+            typeTitle = 'DNS Sinkhole';
+        } else if (act.action_type === 'ENDPOINT_QUARANTINE') {
+            typeCls = 'action-type-endp';
+            typeIcon = '🔒';
+            typeTitle = 'Cách ly Endpoint';
+        }
+
+        let statusCls = 'action-status-planned';
+        if (act.status === 'SANDBOX_ENFORCED' || act.status === 'APPLIED') statusCls = 'action-status-enforced';
+        else if (act.status === 'ROLLED_BACK') statusCls = 'action-status-rolledback';
+
+        const hasLog = act.execution_log ? `<div class="action-log-box">${escapeHtml(act.execution_log)}</div>` : '';
+        const canRollback = (act.status === 'SANDBOX_ENFORCED' || act.status === 'APPLIED');
+
+        return `
+            <div class="defense-action-card" data-action-id="${escapeHtml(act.action_id)}">
+                <div class="defense-action-header">
+                    <span class="action-type-badge ${typeCls}">${typeIcon} ${typeTitle} &bull; ${escapeHtml(act.target)}</span>
+                    <span class="${statusCls}">${escapeHtml(act.status)}</span>
+                </div>
+                <div style="font-size: 0.85rem; color: #e2e8f0; margin-bottom: 6px;">
+                    ${escapeHtml(act.description)}
+                </div>
+                <div class="action-cmd-box">${escapeHtml(act.command_to_apply)}</div>
+                ${hasLog}
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                    ${canRollback ? `<button class="btn btn-outline-crimson btn-xs btn-rollback-act" data-action-id="${escapeHtml(act.action_id)}">Hoàn Tác (Rollback)</button>` : ''}
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    // Bind rollback buttons
+    container.querySelectorAll('.btn-rollback-act').forEach(btn => {
+        btn.addEventListener('click', () => rollbackDefenseAction(btn.dataset.actionId));
+    });
+}
+
+async function executeAllActionsInSandbox() {
+    if (!state.currentReport) {
+        showToast('Chưa có báo cáo để thực thi hành động phòng thủ.');
+        return;
+    }
+    const btn = document.getElementById('btnExecuteAllActions');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⚡ Đang thực thi trong Sandbox...';
+    }
+    try {
+        const res = await fetch('/api/actions/execute', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ report_id: state.currentReport.report_id, mode: 'sandbox' }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.detail || 'Thực thi thất bại');
+            return;
+        }
+        state.currentActions = data.actions || [];
+        renderDefenseActions(state.currentActions);
+        showToast(`Đã thực thi thành công ${data.executed_count} hành động trong Sandbox!`);
+    } catch (err) {
+        showToast('Lỗi khi thực thi hành động: ' + err.message);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '⚡ Thực thi Tất cả Hành động trong Sandbox';
+        }
+    }
+}
+
+async function rollbackDefenseAction(actionId) {
+    try {
+        const res = await fetch(`/api/actions/${encodeURIComponent(actionId)}/rollback`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.detail || 'Hoàn tác thất bại');
+            return;
+        }
+        showToast(`Đã hoàn tác hành động ${actionId} thành công.`);
+        if (state.currentActions) {
+            const idx = state.currentActions.findIndex(a => a.action_id === actionId);
+            if (idx !== -1) {
+                state.currentActions[idx] = data.action;
+                renderDefenseActions(state.currentActions);
+            }
+        }
+    } catch (err) {
+        showToast('Lỗi khi hoàn tác: ' + err.message);
     }
 }
 
