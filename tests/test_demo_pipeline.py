@@ -1,55 +1,125 @@
 # -*- coding: utf-8 -*-
 """
-KIỂM THỬ TÍCH HỢP TOÀN BỘ PIPELINE CỦA WEB DEMO
+KIỂM THỬ TÍCH HỢP API PIPELINE CTI-SENTINEL + AGENT SKILLS + BENCHMARK
+Đảm bảo các route SAST và Network Sentinel cũ đã được loại bỏ hoàn toàn.
 """
 import sys
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 from fastapi.testclient import TestClient
 from src.automation.server import app
 
 client = TestClient(app)
 
-def test_full_pipeline():
-    print("[1/5] Kiểm tra API Status...")
-    res = client.get("/api/status")
-    assert res.status_code == 200, f"Status failed: {res.text}"
-    status_data = res.json()
-    print(f" -> OK: {status_data['stats']}")
 
-    print("[2/5] Kiểm tra API Feeds...")
-    res = client.get("/api/feeds")
-    assert res.status_code == 200, f"Feeds failed: {res.text}"
-    feeds_data = res.json()
-    assert len(feeds_data["articles"]) > 0, "No articles found"
-    first_art = feeds_data["articles"][0]
-    print(f" -> OK: Tìm thấy {len(feeds_data['articles'])} bài báo. Bài 1: {first_art['title'][:40]}...")
+def test_sast_and_hardcoded_network_routes_removed():
+    res_sast = client.post("/api/sast/scan", json={"code": "print(1)", "language": "python"})
+    assert res_sast.status_code == 404
 
-    print("[3/5] Kích hoạt AI Agent ReAct Loop qua /api/analyze...")
-    payload = {"article_id": first_art["id"]}
-    res = client.post("/api/analyze", json=payload)
-    assert res.status_code == 200, f"Analyze failed: {res.text}"
-    report_data = res.json()["report"]
-    report_id = report_data["report_id"]
-    print(f" -> OK: Đã sinh báo cáo {report_id}")
-    print(f" -> IoCs bóc tách: {len(report_data['enriched_iocs'])} chỉ số")
-    print(f" -> MITRE ATT&CK: {[m['technique_id'] for m in report_data['mitre_attack_matrix']]}")
-    print(f" -> Sigma rule: {len(report_data['defensive_rules']['sigma_rule'])} bytes")
-    print(f" -> YARA rule: {len(report_data['defensive_rules']['yara_rule'])} bytes")
+    res_net = client.get("/api/network-intel/feeds")
+    assert res_net.status_code == 404
 
-    print("[4/5] Kiểm tra tải file quy tắc phòng thủ...")
-    res_sigma = client.get(f"/api/download/{report_id}/sigma")
-    assert res_sigma.status_code == 200, "Download sigma failed"
-    assert "CTI-Sentinel" in res_sigma.text, "Sigma rule content mismatch"
-    print(" -> OK: Tải file Sigma rule thành công")
 
-    print("[5/5] Kiểm tra Web Dashboard HTML...")
+def test_full_cti_agent_skill_pipeline():
+    res_status = client.get("/api/status")
+    assert res_status.status_code == 200
+    assert "ollama_health" in res_status.json()
+
+    res_llm = client.get("/api/llm/status")
+    assert res_llm.status_code == 200
+    assert "configured_model" in res_llm.json()
+
+    # Phân tích bài viết tùy chỉnh ở chế độ regex_only để test nhanh deterministic trong CI
+    res_analyze = client.post(
+        "/api/analyze",
+        json={
+            "custom_title": "Unit Test Lumma Stealer Advisory",
+            "custom_text": (
+                "Analysts tracked Lumma Stealer connecting to 91.240.118.172 "
+                "and cdn-verify-human.site with payload SHA256 "
+                "d8e8fca2dc64a589e472659021e90ef830026f83d9e4871b5853b0068579cf44 "
+                "exploiting CVE-2024-3400."
+            ),
+            "mode": "regex_only",
+        },
+    )
+    assert res_analyze.status_code == 200, res_analyze.text
+    payload = res_analyze.json()
+    report = payload["report"]
+    skill = payload["agent_skill"]
+
+    assert report["analysis_mode"] == "regex_only"
+    assert "91.240.118.172" in report["iocs_summary"]["ips"]
+    assert skill["execution_status"] == "SANDBOX_VERIFIED"
+    assert skill["ast_safe"] is True
+
+    # Kiểm chứng endpoint Sandbox Verify
+    res_verify = client.post("/api/skills/verify", json=skill)
+    assert res_verify.status_code == 200
+    assert res_verify.json()["verification"]["sandbox_verified"] is True
+
+    # Kiểm tra tải file Python Skill
+    report_id = report["report_id"]
+    res_dl = client.get(f"/api/download/{report_id}/skill")
+    assert res_dl.status_code == 200
+    assert "def execute_cti_defense_skill" in res_dl.text
+
+    # Kiểm tra trang chủ Dashboard load HTTP 200
     res_web = client.get("/")
-    assert res_web.status_code == 200, "Web dashboard failed"
-    assert "CTI-SENTINEL" in res_web.text, "Web title mismatch"
-    print(" -> OK: Web Dashboard load thành công (HTTP 200)")
+    assert res_web.status_code == 200
+    assert "CTI-SENTINEL" in res_web.text
 
-    print("\n🎉 TẤT CẢ 5 BƯỚC KIỂM THỬ TÍCH HỢP ĐỀU THÀNH CÔNG VƯỢT TRỘI!")
 
-if __name__ == "__main__":
-    test_full_pipeline()
+def test_action_enforcer_and_rollback_api():
+    # 1. Plan actions
+    res_plan = client.post(
+        "/api/actions/plan",
+        json={
+            "report_id": "test-rep-act-01",
+            "iocs": {
+                "ip": ["198.51.100.99"],
+                "domain": ["bot-control.net"],
+                "hash": ["b" * 64],
+                "cve": ["CVE-2024-3400"],
+            },
+        },
+    )
+    assert res_plan.status_code == 200
+    actions = res_plan.json()["actions"]
+    assert len(actions) >= 3
+
+    # 2. Execute actions in sandbox
+    res_exec = client.post(
+        "/api/actions/execute",
+        json={"report_id": "test-rep-act-01", "mode": "sandbox"},
+    )
+    assert res_exec.status_code == 200
+    exec_data = res_exec.json()
+    assert exec_data["executed_count"] >= 3
+    for act in exec_data["actions"]:
+        assert act["status"] == "SANDBOX_ENFORCED"
+        assert act["audit_id"].startswith("AUD-")
+
+    # 3. Rollback first action
+    first_act_id = exec_data["actions"][0]["action_id"]
+    res_rb = client.post(f"/api/actions/{first_act_id}/rollback")
+    assert res_rb.status_code == 200
+    assert res_rb.json()["action"]["status"] == "ROLLED_BACK"
+
+    # 4. List actions
+    res_list = client.get("/api/actions?report_id=test-rep-act-01")
+    assert res_list.status_code == 200
+    assert len(res_list.json()["actions"]) >= 3
+
+
+def test_quick_run_demo_endpoint():
+    res_demo = client.post("/api/demo/quick-run", json={"mode": "regex_only"})
+    assert res_demo.status_code == 200
+    data = res_demo.json()
+    assert data["status"] == "success"
+    assert "Cisco Talos" in data["demo_title"]
+    assert len(data["executed_actions"]) >= 3
+    assert data["sandbox_verification"]["sandbox_verified"] is True
+    assert "Hoàn thành chu trình Demo" in data["summary"]
+
