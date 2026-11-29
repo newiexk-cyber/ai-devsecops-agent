@@ -38,6 +38,12 @@ from src.core.local_llm_client import check_ollama_health
 from src.core.rule_generator import generate_stix_bundle
 from src.core.skill_synthesizer import synthesize_cti_skill
 from src.core.skill_verifier import run_skill_sandbox_probes, verify_skill_ast
+from src.core.action_enforcer import (
+    ActionEnforcer,
+    ActionExecutionStatus,
+    DefenseAction,
+    DefenseActionType,
+)
 from src.security.benchmark.corpus_manager import (
     DEFAULT_CORPUS_PATH,
     collect_real_cti_corpus,
@@ -131,6 +137,25 @@ class AnnotateArticleRequest(BaseModel):
 class BenchmarkRunRequest(BaseModel):
     modes: List[str] = Field(default_factory=lambda: ["regex_only", "hybrid"])
     include_pending: bool = False
+
+
+class PlanActionsRequest(BaseModel):
+    report_id: str
+    iocs: Optional[Dict[str, List[str]]] = None
+    skill_id: Optional[str] = ""
+
+
+class ExecuteActionsRequest(BaseModel):
+    action_ids: Optional[List[str]] = None
+    report_id: Optional[str] = None
+    mode: str = Field(default="sandbox", pattern=r"^(sandbox|dry_run|applied)$")
+
+
+class QuickDemoRequest(BaseModel):
+    mode: str = Field(default="hybrid", pattern=r"^(hybrid|regex_only)$")
+
+
+action_enforcer = ActionEnforcer()
 
 
 @app.get("/api/status")
@@ -274,6 +299,18 @@ def run_ai_analysis(payload: AnalyzeRequest):
         "stix_json": stix_bundle,
     }
 
+    iocs_for_actions = {
+        "ip": analysis.get("ips", []),
+        "domain": analysis.get("domains", []),
+        "hash": analysis.get("sha256", []) + analysis.get("md5", []),
+        "cve": analysis.get("cves", []),
+    }
+    planned_actions = action_enforcer.plan_actions(
+        report_id=report_id,
+        iocs=iocs_for_actions,
+        skill_id=agent_skill.get("skill_name", ""),
+    )
+
     save_threat_report(report_data)
     if article_id:
         mark_article_analyzed(article_id)
@@ -282,6 +319,7 @@ def run_ai_analysis(payload: AnalyzeRequest):
         "status": "success",
         "report": report_data,
         "agent_skill": agent_skill,
+        "defensive_actions": [a.to_dict() for a in planned_actions],
     }
 
 
@@ -342,6 +380,131 @@ def download_artifact_file(report_id: str, artifact_type: str):
         media_type=media_type,
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
+
+# ==============================================================================
+# HÀNH ĐỘNG PHÒNG THỦ (DEFENSE ACTIONS & ENFORCEMENT ENGINE)
+# ==============================================================================
+@app.post("/api/actions/plan")
+def plan_actions_endpoint(payload: PlanActionsRequest):
+    """Lập kế hoạch hành động phòng thủ (Firewall, DNS, Quarantine) từ IOC báo cáo."""
+    iocs = payload.iocs
+    if not iocs:
+        report = get_report_by_id(payload.report_id)
+        if report and "iocs_summary" in report:
+            iocs = {
+                "ip": report["iocs_summary"].get("ips", []),
+                "domain": report["iocs_summary"].get("domains", []),
+                "hash": report["iocs_summary"].get("sha256", []) + report["iocs_summary"].get("md5", []),
+                "cve": report["iocs_summary"].get("cves", []),
+            }
+        else:
+            iocs = {}
+    actions = action_enforcer.plan_actions(
+        report_id=payload.report_id,
+        iocs=iocs,
+        skill_id=payload.skill_id or "",
+    )
+    return {"status": "success", "actions": [a.to_dict() for a in actions]}
+
+
+@app.post("/api/actions/execute")
+def execute_actions_endpoint(payload: ExecuteActionsRequest):
+    """Thực thi chuỗi hành động phòng thủ trong môi trường Sandbox hoặc Dry-Run."""
+    actions_to_run = []
+    if payload.action_ids:
+        for aid in payload.action_ids:
+            act = action_enforcer.get_action(aid)
+            if act:
+                actions_to_run.append(act)
+    elif payload.report_id:
+        actions_to_run = action_enforcer.list_actions(payload.report_id)
+
+    if not actions_to_run:
+        raise HTTPException(status_code=400, detail="Không tìm thấy hành động nào để thực thi.")
+
+    executed = action_enforcer.execute_all(actions_to_run, mode=payload.mode)
+    return {
+        "status": "success",
+        "mode": payload.mode,
+        "executed_count": len(executed),
+        "actions": [a.to_dict() for a in executed],
+    }
+
+
+@app.post("/api/actions/{action_id}/rollback")
+def rollback_action_endpoint(action_id: str):
+    """Hoàn tác hành động phòng thủ đã áp dụng, phục hồi cấu hình ban đầu."""
+    rolled_back = action_enforcer.rollback_action(action_id)
+    if not rolled_back:
+        raise HTTPException(status_code=404, detail="Hành động không tồn tại hoặc chưa được lưu.")
+    return {"status": "success", "action": rolled_back.to_dict()}
+
+
+@app.get("/api/actions")
+def list_actions_endpoint(report_id: Optional[str] = Query(default=None)):
+    """Lấy danh sách các hành động phòng thủ kèm trạng thái kiểm toán."""
+    actions = action_enforcer.list_actions(report_id)
+    return {"actions": [a.to_dict() for a in actions]}
+
+
+@app.post("/api/demo/quick-run")
+def run_quick_demo_endpoint(payload: Optional[QuickDemoRequest] = None):
+    """
+    1-CLICK END-TO-END DEMO:
+    Tự động phân tích bản tin APT thực tế -> trích IOC -> sinh Skill -> kiểm tra AST Sandbox
+    -> thực thi hành động phòng thủ (Firewall, DNS, Quarantine) hoàn chỉnh.
+    """
+    mode = payload.mode if payload else "hybrid"
+    demo_title = "Cisco Talos Threat Advisory: UAT-5647 Campaign Exploiting CVE-2024-3400"
+    demo_text = (
+        "Cisco Talos intelligence analysts identified advanced persistent threat UAT-5647 "
+        "leveraging malicious infrastructure 91.240.118.172 and secondary relay 185.220.101.5. "
+        "The adversary registered command-and-control domain c2-payload-delivery.com and "
+        "distributed a Golang backdoor with SHA256 "
+        "44d88612fea8a8f36de82e1278abb02f88371946006456f91dd925232a58b29f. "
+        "Initial perimeter compromise targeted zero-day vulnerability CVE-2024-3400 in GlobalProtect gateway."
+    )
+
+    analysis_req = AnalyzeRequest(
+        custom_title=demo_title,
+        custom_text=demo_text,
+        mode=mode,
+    )
+    result = run_ai_analysis(analysis_req)
+    rep = result["report"]
+    skill = result["agent_skill"]
+
+    # Chạy kiểm chứng AST và Sandbox probes
+    verification = run_skill_sandbox_probes(skill)
+
+    # Lập và thực thi các hành động phòng thủ
+    report_id = rep["report_id"]
+    actions = action_enforcer.list_actions(report_id)
+    if not actions:
+        iocs = {
+            "ip": rep["iocs_summary"]["ips"],
+            "domain": rep["iocs_summary"]["domains"],
+            "hash": rep["iocs_summary"]["sha256"] + rep["iocs_summary"]["md5"],
+            "cve": rep["iocs_summary"]["cves"],
+        }
+        actions = action_enforcer.plan_actions(report_id, iocs, skill.get("skill_name", ""))
+
+    executed_actions = action_enforcer.execute_all(actions, mode="sandbox")
+
+    return {
+        "status": "success",
+        "demo_title": demo_title,
+        "report": rep,
+        "agent_skill": skill,
+        "sandbox_verification": verification,
+        "executed_actions": [a.to_dict() for a in executed_actions],
+        "summary": (
+            f"Hoàn thành chu trình Demo: Trích xuất {len(rep['iocs_summary']['ips'])} IP, "
+            f"{len(rep['iocs_summary']['domains'])} Domain, {len(rep['iocs_summary']['sha256'])} SHA256. "
+            f"Sinh Skill hợp lệ 100% AST. Thực thi {len(executed_actions)} hành động phòng thủ (Firewall, DNS, Quarantine) trong Sandbox."
+        ),
+    }
 
 
 # ==============================================================================

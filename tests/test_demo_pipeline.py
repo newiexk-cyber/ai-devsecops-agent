@@ -69,3 +69,57 @@ def test_full_cti_agent_skill_pipeline():
     res_web = client.get("/")
     assert res_web.status_code == 200
     assert "CTI-SENTINEL" in res_web.text
+
+
+def test_action_enforcer_and_rollback_api():
+    # 1. Plan actions
+    res_plan = client.post(
+        "/api/actions/plan",
+        json={
+            "report_id": "test-rep-act-01",
+            "iocs": {
+                "ip": ["198.51.100.99"],
+                "domain": ["bot-control.net"],
+                "hash": ["b" * 64],
+                "cve": ["CVE-2024-3400"],
+            },
+        },
+    )
+    assert res_plan.status_code == 200
+    actions = res_plan.json()["actions"]
+    assert len(actions) >= 3
+
+    # 2. Execute actions in sandbox
+    res_exec = client.post(
+        "/api/actions/execute",
+        json={"report_id": "test-rep-act-01", "mode": "sandbox"},
+    )
+    assert res_exec.status_code == 200
+    exec_data = res_exec.json()
+    assert exec_data["executed_count"] >= 3
+    for act in exec_data["actions"]:
+        assert act["status"] == "SANDBOX_ENFORCED"
+        assert act["audit_id"].startswith("AUD-")
+
+    # 3. Rollback first action
+    first_act_id = exec_data["actions"][0]["action_id"]
+    res_rb = client.post(f"/api/actions/{first_act_id}/rollback")
+    assert res_rb.status_code == 200
+    assert res_rb.json()["action"]["status"] == "ROLLED_BACK"
+
+    # 4. List actions
+    res_list = client.get("/api/actions?report_id=test-rep-act-01")
+    assert res_list.status_code == 200
+    assert len(res_list.json()["actions"]) >= 3
+
+
+def test_quick_run_demo_endpoint():
+    res_demo = client.post("/api/demo/quick-run", json={"mode": "regex_only"})
+    assert res_demo.status_code == 200
+    data = res_demo.json()
+    assert data["status"] == "success"
+    assert "Cisco Talos" in data["demo_title"]
+    assert len(data["executed_actions"]) >= 3
+    assert data["sandbox_verification"]["sandbox_verified"] is True
+    assert "Hoàn thành chu trình Demo" in data["summary"]
+
