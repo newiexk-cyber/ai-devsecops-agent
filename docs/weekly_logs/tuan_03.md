@@ -15,3 +15,4 @@ Khi rà soát toàn bộ codebase tại `9f83981`, nhóm phát hiện các đi�
 - **Validation & Security:** Kiểm tra chặt CVE theo regex `^CVE-\d{4}-\d{4,}$`, kiểm tra `compile()` trước khi trả code Skill, gắn trạng thái `DRY_RUN`, sửa `sync.py` bỏ `shell=True`, thêm SQLite PRAGMA `WAL` / `foreign_keys=ON` / `busy_timeout=5000`, thêm `escapeHtml` trên frontend.
 - **Crawler Cache & Deduplication:** Thêm `get_cached_cisa_kev_data()` TTL 15 phút (giảm thời gian cào từ >40s xuống ~1s) và lọc trùng 3 lớp từ catalog tới giao diện.
 - **Kiểm thử:** Toàn bộ 26 ca test trong `tests/` chạy pass.
+

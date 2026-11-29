@@ -88,3 +88,4 @@ def test_enrichment_returns_unknown_when_no_provider_matches(monkeypatch):
     assert res["is_verified"] is False
     assert res["confidence"] == 0
     assert res["enrichment_source"] == "no_verified_provider"
+

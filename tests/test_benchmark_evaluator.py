@@ -150,3 +150,4 @@ def test_evaluate_cti_benchmark_compares_regex_vs_hybrid_and_skill_rates(tmp_pat
     assert skills_stats["syntax_valid_rate"] == 100.0
     assert skills_stats["sandbox_match_rate"] == 100.0
     assert (tmp_path / "report.md").exists()
+

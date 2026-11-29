@@ -299,3 +299,4 @@ def synthesize_cti_skill(
     skill_obj["ast_safe"] = verification["ast_safe"]
 
     return skill_obj
+

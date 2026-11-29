@@ -15,3 +15,4 @@
 ## 2. Kết quả & Tồn đọng cuối tuần
 - Đã có đề cương, `shared/schemas.py` (`RawThreatData`, `ExtractedIOC`, `EnrichedIOC`, `MitreTechnique`, `ThreatIntelReport`) và môi trường Python chạy được test cơ bản.
 - Tồn đọng: Phần gọi LLM trong `feat/phuc-dev` mới là hàm khung (`NotImplementedError`), chưa nối được với mô hình thật; dữ liệu bài báo vẫn đang ở bước thử nghiệm rời rạc từng máy.
+

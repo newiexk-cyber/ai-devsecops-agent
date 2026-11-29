@@ -129,3 +129,4 @@ def test_ollama_client_chat_json_returns_parsed_dict(monkeypatch):
     assert captured["payload"]["format"] == "json"
     assert captured["payload"]["stream"] is False
     assert result["summary"] == "Akira C2 activity"
+

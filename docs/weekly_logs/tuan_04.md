@@ -28,3 +28,4 @@
 ## 3. Kế hoạch tuần tiếp theo
 - Cả 3 thành viên chia nhau đọc kỹ toàn bộ 50 bài trong `cti_50_corpus.json` (mỗi người ~17 bài) qua tab Dashboard hoặc CSV, tự kiểm tra xóa nhiễu và chốt nhãn `human_verified`.
 - Chạy Benchmark chính thức trên đủ 50 bài đã gán tay (`regex_only` vs `hybrid` với `qwen2.5:3b`), phân tích những ca Agent còn bắt nhầm/bỏ sót để tinh chỉnh prompt và bộ quy tắc lọc ngữ cảnh.
+

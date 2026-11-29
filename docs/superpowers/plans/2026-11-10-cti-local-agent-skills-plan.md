@@ -76,3 +76,4 @@
 - Tạo `docs/weekly_logs/tuan_01.md`, `tuan_02.md`, `tuan_03.md`, `tuan_04.md` và `README.md` cập nhật ngắn gọn luồng chạy mới (cài Ollama, chạy web, gán nhãn 50 bài, chạy benchmark).
 - Chạy toàn bộ `python -m pytest tests/ -v`, test khởi động Web Server thực tế, test Ollama `qwen2.5:3b` phân tích trực tiếp, kiểm tra corpus 50 bài thật.
 - Commit theo từng phần rõ ràng (không `git add .`) và push lên `origin feat/cti-local-agent-skills`.
+

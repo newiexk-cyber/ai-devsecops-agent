@@ -82,3 +82,4 @@ def test_sandbox_probes_match_positive_and_ignore_negative_telemetry():
     assert report["negative_probe_passed"] is True
     assert report["sandbox_verified"] is True
     assert report["execution_status"] == "SANDBOX_VERIFIED"
+

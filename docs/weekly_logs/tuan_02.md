@@ -17,3 +17,4 @@
 ## 2. Vấn đề phát sinh
 - Web còn hay báo timeout khi bấm cào nhiều lần vì chưa có cache CISA KEV, các bài cào về bị lặp nhiều bản ghi trong RAM.
 - Chưa có mô hình ngôn ngữ chạy thật để đọc ngữ cảnh bài báo; Regex gặp chuỗi version hoặc domain tham chiếu vẫn bắt nhầm khá nhiều.
+
