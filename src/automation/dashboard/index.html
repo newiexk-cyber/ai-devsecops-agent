@@ -50,15 +50,19 @@
                 <span class="tab-badge" id="navArticleCount">0</span>
             </button>
             <button class="nav-tab" data-tab="tab-skill-studio">
-                <span class="tab-title">2. Studio Sinh Agent Skill</span>
+                <span class="tab-title">2. Studio Agent Skill &amp; Hành Động</span>
                 <span class="tab-badge text-emerald" id="navSkillBadge">Chưa sinh</span>
             </button>
+            <button class="nav-tab" data-tab="tab-project-sync">
+                <span class="tab-title">3. Đồng Bộ Dự Án (5 Bước) &amp; DB</span>
+                <span class="tab-badge text-amber" id="navProjectCount">0 dự án</span>
+            </button>
             <button class="nav-tab" data-tab="tab-corpus-benchmark">
-                <span class="tab-title">3. Gán Nhãn 50 Bài &amp; Benchmark</span>
+                <span class="tab-title">4. Gán Nhãn 50 Bài &amp; Benchmark</span>
                 <span class="tab-badge text-cyan" id="navVerifiedBadge">0/50 duyệt</span>
             </button>
             <button class="nav-tab" data-tab="tab-team-logs">
-                <span class="tab-title">4. Kiến Trúc &amp; Nhật Ký Tuần</span>
+                <span class="tab-title">5. Kiến Trúc &amp; Nhật Ký Tuần 1–8</span>
             </button>
         </nav>
 
@@ -101,6 +105,17 @@
                         <select id="selectAnalyzeMode" class="select-clean">
                             <option value="hybrid">Hybrid Local LLM (Ollama + Regex)</option>
                             <option value="regex_only">Regex Baseline (Không LLM)</option>
+                        </select>
+                    </div>
+                    <div class="mode-selector-group">
+                        <label class="filter-label" for="selectHistoryMonths">QUÉT LỊCH SỬ:</label>
+                        <select id="selectHistoryMonths" class="select-clean">
+                            <option value="">Mặc định (Tất cả)</option>
+                            <option value="1">1 tháng (Cân bằng)</option>
+                            <option value="6">6 tháng (Cân bằng)</option>
+                            <option value="12">12 tháng (1 năm cân bằng)</option>
+                            <option value="36">36 tháng (3 năm cân bằng)</option>
+                            <option value="60">60 tháng (5 năm cân bằng)</option>
                         </select>
                     </div>
                     <div class="search-control">
@@ -188,6 +203,15 @@
                                 <div id="resDroppedIocs" class="evidence-tags"></div>
                             </div>
                             <div class="xai-block">
+                                <div class="block-label">ĐIỂM TIN CẬY GIẢI TRÌNH 4 TIÊU CHÍ (xAI TRUST AUDIT):</div>
+                                <div class="trust-summary-bar" id="resTrustSummaryBar">Chưa chấm điểm tin cậy 4 tiêu chí.</div>
+                                <div class="reasoning-steps" id="resTrustCriteriaList"></div>
+                                <div style="display:flex; gap:8px; margin-top:8px;">
+                                    <button id="btnDownloadTrustAudit" class="btn btn-outline-cyan btn-xs">Tải trust_score_breakdown.json</button>
+                                    <button id="btnDownloadXaiAudit" class="btn btn-outline-cyan btn-xs">Tải xai_audit_trail.json</button>
+                                </div>
+                            </div>
+                            <div class="xai-block">
                                 <div class="block-label">MITRE ATT&amp;CK ĐỐI CHIẾU:</div>
                                 <div id="resMitreTags" class="evidence-tags"></div>
                             </div>
@@ -211,7 +235,8 @@
                     <div class="card-section-header">
                         <div class="section-title text-emerald" id="skillNameHeader">AGENT SKILL</div>
                         <div class="skill-header-actions">
-                            <button id="btnVerifySkillSandbox" class="btn btn-primary btn-xs">Chạy Kiểm Chứng Sandbox (AST + Mẫu Thử)</button>
+                            <button id="btnSyncSkillToProjects" class="btn btn-primary btn-xs">Đồng Bộ Sống Vào Dự Án</button>
+                            <button id="btnVerifySkillSandbox" class="btn btn-outline-cyan btn-xs">Kiểm Chứng Sandbox (AST)</button>
                             <button id="btnDownloadPythonSkill" class="btn btn-outline-cyan btn-xs">Tải file .py</button>
                             <button id="btnDownloadStixBundle" class="btn btn-outline-cyan btn-xs">Tải STIX 2.1</button>
                         </div>
@@ -245,6 +270,11 @@
                     </div>
 
                     <div class="xai-block" style="margin-top: 16px;">
+                        <div class="block-label">LUẬT KIỂM TOÁN MÃ NGUỒN RIÊNG CHO BÀI BÁO (LEARNED SKILL RULE):</div>
+                        <div id="skillLearnedRuleBox" class="reasoning-steps">Chưa có luật kiểm toán tổng hợp cho bài báo này.</div>
+                    </div>
+
+                    <div class="xai-block" style="margin-top: 16px;">
                         <div class="block-label">KẾT QUẢ KIỂM THỬ SANDBOX (DƯƠNG TÍNH &amp; MẪU SẠCH):</div>
                         <div id="skillSandboxReportBox" class="reasoning-steps"></div>
                     </div>
@@ -270,7 +300,60 @@
         </main>
 
         <!-- =================================================================== -->
-        <!-- TAB 3: TẬP 50 BÀI GÁN NHÃN TAY & ĐO ĐỘ CHÍNH XÁC AGENT            -->
+        <!-- TAB 3: QUY TRÌNH 5 BƯỚC ĐỒNG BỘ DỰ ÁN & QUẢN TRỊ CSDL (TUẦN 08)     -->
+        <!-- =================================================================== -->
+        <main id="tab-project-sync" class="tab-view">
+            <div class="crawler-hub-panel">
+                <div class="crawler-hub-header">
+                    <div class="hub-title-group">
+                        <span class="hub-badge">5-STEP LIVE SYNC</span>
+                        <span class="hub-title">Quét Phiên Bản Dự Án (Cảnh Báo Vàng/Đỏ), Đồng Bộ Kỹ Năng Sống &amp; Quản Trị DB</span>
+                    </div>
+                    <div class="crawler-btn-group">
+                        <button id="btnDbCleanUnanalyzed" class="btn btn-outline-cyan btn-xs">Dọn Bài Chưa Phân Tích</button>
+                        <button id="btnDbResetReports" class="btn btn-outline-crimson btn-xs">Reset Báo Cáo &amp; Luật</button>
+                    </div>
+                </div>
+                <div class="wizard-steps-strip">
+                    <span class="wizard-step-pill">Bước 1: Quét Dự Án 3 Lớp</span>
+                    <span class="wizard-step-pill">Bước 2: Đọc Phiên Bản Thư Viện</span>
+                    <span class="wizard-step-pill">Bước 3: So Khớp Cảnh Báo Vàng/Đỏ</span>
+                    <span class="wizard-step-pill">Bước 4: Tổng Hợp Luật &amp; xAI 4 Tiêu Chí</span>
+                    <span class="wizard-step-pill active">Bước 5: Đồng Bộ Sống SKILL.md</span>
+                </div>
+                <div class="crawler-actions-row" style="margin-top: 12px;">
+                    <div class="crawler-ondemand-field" style="flex: 1;">
+                        <input type="text" id="inputProjectPath" placeholder="Nhập đường dẫn tuyệt đối thư mục dự án cần bảo vệ (vd: c:\memay\ai-devsecops-agent)..." class="ingestion-input" />
+                        <button id="btnScanProject" class="btn btn-primary btn-sm">Quét &amp; Đăng Ký Bảo Vệ</button>
+                        <button id="btnSyncAllProjects" class="btn btn-outline-cyan btn-sm">Đồng Bộ Kỹ Năng Sống Ngay</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="workbench-grid" style="margin-top: 14px;">
+                <div class="threats-column">
+                    <div class="column-header">
+                        <span class="column-title">DỰ ÁN ĐANG ĐƯỢC BẢO VỆ</span>
+                        <span class="column-counter" id="lblRegisteredProjectsCount">0 dự án</span>
+                    </div>
+                    <div id="registeredProjectsList" class="threats-card-list"></div>
+                </div>
+                <div class="details-column">
+                    <div class="xai-report-card">
+                        <div class="card-section-header">
+                            <div class="section-title">BẢNG LUẬT KIỂM TOÁN RIÊNG TỪNG BÀI BÁO (learned_skill_rules)</div>
+                            <button id="btnRefreshLearnedRules" class="btn btn-outline-cyan btn-xs">Làm mới</button>
+                        </div>
+                        <div id="learnedRulesContainer" class="defense-actions-list">
+                            <div class="reasoning-step">Chưa có luật kiểm toán nào được lưu trong cơ sở dữ liệu.</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <!-- =================================================================== -->
+        <!-- TAB 4: TẬP 50 BÀI GÁN NHÃN TAY & ĐO ĐỘ CHÍNH XÁC AGENT            -->
         <!-- =================================================================== -->
         <main id="tab-corpus-benchmark" class="tab-view">
             <div class="crawler-hub-panel">
@@ -427,16 +510,17 @@
 
             <div class="architecture-doc-card">
                 <div class="arch-doc-header">
-                    <h4>Nhật ký Tiến độ Tuần 1 – Tuần 7 (Đồng bộ Git: docs/weekly_logs/)</h4>
+                    <h4>Nhật ký Tiến độ Tuần 1 – Tuần 8 (Đồng bộ Git: docs/weekly_logs/)</h4>
                 </div>
                 <ul class="weekly-summary-list">
                     <li><strong>Tuần 1:</strong> Khảo sát quy trình CTI, thiết lập repo Git, định nghĩa schema chung <code>shared/schemas.py</code>.</li>
-                    <li><strong>Tuần 2:</strong> Hoàn thiện collector RSS/CISA KEV, SQLite cache, tích hợp Shodan/OpenPhish/MalwareBazaar/VirusTotal/AbuseIPDB.</li>
-                    <li><strong>Tuần 3:</strong> Khử trùng lặp crawler, thêm cache CISA KEV chống timeout, sửa các lỗ hổng P0 (loại bỏ dữ liệu giả fallback, validate CVE/AST).</li>
-                    <li><strong>Tuần 4:</strong> Chốt đúng trọng tâm CTI thuần &amp; sinh Agent Skill (bỏ SAST/hardcoded catalog), cài Ollama cục bộ (<code>qwen2.5:3b</code>), dựng bộ 50 bài thật + giao diện gán nhãn tay &amp; benchmark Precision/Recall/F1.</li>
-                    <li><strong>Tuần 5:</strong> Xây dựng tác tử rà soát Hunter Agent và môi trường Sandbox thử nghiệm, tích hợp Local LLM cục bộ (Ollama), hiện thực hóa động cơ nạp động Agent Skill Python.</li>
-                    <li><strong>Tuần 6:</strong> Phát triển giao diện SOC Dashboard trực quan bằng FastAPI, Server-Sent Events (SSE) theo dõi thời gian thực, tích hợp bản đồ nhiệt kỹ thuật MITRE và giải trình XAI Grounding.</li>
-                    <li><strong>Tuần 7:</strong> Hoàn thiện Module Hành Động Phòng Thủ Tức Thì (Live Action Defense &amp; Sandbox Enforcement): Chặn tường lửa (iptables/Windows Firewall), DNS Sinkhole, cách ly tệp mã độc (File Hash Quarantine), kích hoạt cảnh báo SIEM, kiểm toán audit trail và hoàn tác (Rollback) 1-click; chạy Benchmark 50 bài báo thật.</li>
+                    <li><strong>Tuần 2:</strong> Hoàn thiện collector RSS/CISA KEV, SQLite cache, tích hợp nguồn tình báo thật và khử trùng lặp bài báo.</li>
+                    <li><strong>Tuần 3:</strong> Khử trùng lặp crawler, bộ lọc danh sách trắng Fail-Closed, sửa lỗ hổng P0 (loại bỏ dữ liệu giả fallback, validate CVE/AST).</li>
+                    <li><strong>Tuần 4:</strong> Chốt trọng tâm CTI thuần &amp; sinh Agentic Skill, chạy mô hình cục bộ Ollama, dựng cơ chế trích dẫn xAI nguyên văn.</li>
+                    <li><strong>Tuần 5:</strong> Hoàn thiện tập đối chuẩn Ground Truth 50 bản tin CTI năm 2026 gán nhãn thủ công, đo định lượng Precision/Recall/F1 và xây dựng Sandbox kiểm chứng kỹ năng.</li>
+                    <li><strong>Tuần 6:</strong> Chuẩn hóa bộ chỉ số đo chất lượng Agent theo tiêu chuẩn HUTECH (Precision 98,44%, Recall 90,49%, F1 94,30%, 0% bịa đặt) và hoàn thiện SOC Dashboard.</li>
+                    <li><strong>Tuần 7:</strong> Chuẩn hóa kiến trúc Pure Agentic Skill, phân loại dự án 3 lớp phủ 4 phân hệ, khử trùng lặp đa nguồn và bổ sung ActionEnforcer (Firewall/DNS/Quarantine + Rollback).</li>
+                    <li><strong>Tuần 8 (Demo &amp; Hoàn thiện):</strong> Chấm điểm tin cậy giải trình 4 tiêu chí xAI (<code>trust_score_breakdown.json</code>, <code>xai_audit_trail.json</code>), đọc phiên bản runtime/thư viện cảnh báo 2 mức Vàng/Đỏ, tổng hợp luật kiểm toán riêng theo từng bài báo (<code>learned_skill_rules</code>), đồng bộ kỹ năng sống 5 bước trực tiếp sang dự án, quét lịch sử 1–60 tháng cân bằng theo tháng &amp; thực nghiệm đối chứng trước/sau (Video Demo: <a href="https://www.youtube.com/watch?v=90T_0cU6qX8" target="_blank" rel="noopener">YouTube</a>).</li>
                 </ul>
             </div>
         </main>
