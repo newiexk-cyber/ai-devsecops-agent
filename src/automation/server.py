@@ -23,21 +23,39 @@ from pydantic import BaseModel, Field
 from src.automation.collectors.cisa_collector import fetch_cisa_kev, fetch_cve_by_id
 from src.automation.collectors.rss_collector import fetch_rss_feeds
 from src.automation.storage.database import (
+    delete_registered_project,
     get_all_articles,
     get_all_reports,
     get_article_by_id,
+    get_learned_skill_rules,
+    get_registered_project_by_id,
     get_report_by_id,
     get_system_stats,
     init_database,
+    list_registered_projects,
     mark_article_analyzed,
+    register_project,
+    reset_database_scope,
+    save_learned_skill_rule,
     save_threat_report,
+    update_project_synced_at,
 )
 from src.core.cti_agent import analyze_cti_article
 from src.core.ioc_extractor import extract_iocs_from_text
 from src.core.local_llm_client import check_ollama_health
+from src.core.project_scanner import (
+    classify_project_3_layers,
+    evaluate_article_stack_match,
+)
 from src.core.rule_generator import generate_stix_bundle
+from src.core.skill_sync import (
+    sample_articles_balanced_by_month,
+    sync_skill_package_to_project,
+    synthesize_article_audit_rule,
+)
 from src.core.skill_synthesizer import synthesize_cti_skill
 from src.core.skill_verifier import run_skill_sandbox_probes, verify_skill_ast
+from src.core.trust_scorer import calculate_trust_score_4_criteria
 from src.core.action_enforcer import (
     ActionEnforcer,
     ActionExecutionStatus,
@@ -84,7 +102,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[orig.strip() for orig in ALLOWED_ORIGINS if orig.strip()],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -108,7 +126,10 @@ class AnalyzeRequest(BaseModel):
     article_id: Optional[int] = None
     custom_title: Optional[str] = Field(default=None, max_length=250)
     custom_text: Optional[str] = Field(default=None, max_length=500000)
+    source_name: Optional[str] = Field(default="Custom CTI Input", max_length=120)
     mode: str = Field(default="hybrid", pattern=r"^(hybrid|regex_only)$")
+    project_id: Optional[str] = None
+    auto_sync_projects: bool = False
 
 
 class FetchCVERequest(BaseModel):
@@ -155,6 +176,19 @@ class QuickDemoRequest(BaseModel):
     mode: str = Field(default="hybrid", pattern=r"^(hybrid|regex_only)$")
 
 
+class ProjectScanRequest(BaseModel):
+    target_path: str = Field(..., min_length=1, max_length=500)
+
+
+class ProjectSyncRequest(BaseModel):
+    report_id: Optional[str] = None
+    project_id: Optional[str] = None
+
+
+class DbResetRequest(BaseModel):
+    scope: str = Field(default="articles_only", pattern=r"^(articles_only|reports_and_rules|all)$")
+
+
 action_enforcer = ActionEnforcer()
 
 
@@ -187,12 +221,16 @@ def get_feeds(
     limit: int = Query(default=50, ge=1, le=200),
     source: Optional[str] = None,
     q: Optional[str] = None,
+    history_months: Optional[int] = Query(default=None, ge=1, le=60),
+    balanced_monthly: bool = Query(default=True),
+    project_id: Optional[str] = None,
 ):
-    articles = get_all_articles(limit=limit)
+    fetch_pool = max(limit * 4, 200) if history_months else limit
+    articles = get_all_articles(limit=fetch_pool)
     if not articles:
         fetch_rss_feeds(max_per_source=5)
         fetch_cisa_kev(limit=15)
-        articles = get_all_articles(limit=limit)
+        articles = get_all_articles(limit=fetch_pool)
 
     if source and source.upper() != "ALL":
         articles = [a for a in articles if source.lower() in (a.get("source_name") or "").lower()]
@@ -203,7 +241,39 @@ def get_feeds(
             if kw in (a.get("title") or "").lower() or kw in (a.get("raw_content") or "").lower()
         ]
 
-    return {"articles": articles, "total": len(articles)}
+    if history_months and balanced_monthly:
+        articles = sample_articles_balanced_by_month(
+            articles=articles,
+            history_months=history_months,
+            limit=limit,
+        )
+    else:
+        articles = articles[:limit]
+
+    active_project = None
+    if project_id:
+        active_project = get_registered_project_by_id(project_id)
+    else:
+        projs = list_registered_projects()
+        if projs:
+            active_project = projs[0]
+
+    if active_project:
+        for art in articles:
+            art["stack_match"] = evaluate_article_stack_match(
+                title=art.get("title") or "",
+                content=art.get("raw_content") or "",
+                project_techs=active_project.get("tech_stack") or [],
+                runtime_versions=active_project.get("runtime_versions") or {},
+            )
+
+    return {
+        "articles": articles,
+        "total": len(articles),
+        "history_months": history_months,
+        "balanced_monthly": balanced_monthly,
+        "active_project_id": active_project["project_id"] if active_project else None,
+    }
 
 
 @app.post("/api/feeds/fetch")
@@ -239,12 +309,14 @@ def run_ai_analysis(payload: AnalyzeRequest):
     3. Sinh Dynamic Agent Skill (Python + đa chuẩn schema) & kiểm chứng AST/Sandbox
     """
     article_id = payload.article_id
+    source_name = payload.source_name or "Custom CTI Input"
     if article_id:
         article = get_article_by_id(article_id)
         if not article:
             raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
         title = article["title"]
         text = article["raw_content"]
+        source_name = article.get("source_name") or source_name
     else:
         title = payload.custom_title or "Báo cáo CTI Tùy chỉnh"
         text = payload.custom_text
@@ -268,12 +340,61 @@ def run_ai_analysis(payload: AnalyzeRequest):
             "verification": {"syntax_valid": False, "ast_safe": True, "sandbox_verified": False, "error": str(exc)},
         }
 
+    iocs_summary = {
+        "ips": analysis["ips"],
+        "domains": analysis["domains"],
+        "urls": analysis["urls"],
+        "sha256": analysis["sha256"],
+        "md5": analysis["md5"],
+        "cves": analysis["cves"],
+    }
+
+    # Chấm điểm tin cậy thực tế theo 4 tiêu chí kèm tệp kiểm toán giải trình xAI (Tuần 08)
+    trust_result = calculate_trust_score_4_criteria(
+        title=title,
+        raw_content=text,
+        source_name=source_name,
+        iocs_summary=iocs_summary,
+        enriched_iocs=enriched,
+        xai_report=analysis["xai_report"],
+        skill_verification=agent_skill.get("verification"),
+    )
+
+    # Đối chiếu công nghệ & phiên bản dự án mục tiêu nếu có (cảnh báo 2 mức Vàng / Đỏ)
+    target_project = None
+    if payload.project_id:
+        target_project = get_registered_project_by_id(payload.project_id)
+    else:
+        registered = list_registered_projects()
+        if registered:
+            target_project = registered[0]
+
+    stack_match = None
+    project_languages: List[str] = []
+    if target_project:
+        project_languages = list(target_project.get("tech_stack") or [])
+        stack_match = evaluate_article_stack_match(
+            title=title,
+            content=text,
+            project_techs=project_languages,
+            runtime_versions=target_project.get("runtime_versions") or {},
+        )
+
+    # Tổng hợp luật kiểm toán mã nguồn riêng cho từng bài báo & lưu bảng learned_skill_rules
+    learned_rule = synthesize_article_audit_rule(
+        analysis_result=analysis,
+        raw_content=text,
+        project_languages=project_languages,
+        use_local_llm=(payload.mode == "hybrid"),
+    )
+
     stix_bundle = generate_stix_bundle(title, enriched, analysis["mitre_techniques"])
     report_id = f"CTI-REP-{uuid.uuid4().hex[:8].upper()}"
 
     report_data = {
         "report_id": report_id,
         "article_id": article_id,
+        "source_name": source_name,
         "title": title,
         "analysis_mode": analysis["analysis_mode"],
         "llm_used": analysis["llm_used"],
@@ -285,16 +406,15 @@ def run_ai_analysis(payload: AnalyzeRequest):
         "targeted_sectors": [],
         "enriched_iocs": enriched,
         "dropped_iocs": analysis["dropped_iocs"],
-        "iocs_summary": {
-            "ips": analysis["ips"],
-            "domains": analysis["domains"],
-            "urls": analysis["urls"],
-            "sha256": analysis["sha256"],
-            "md5": analysis["md5"],
-            "cves": analysis["cves"],
-        },
+        "iocs_summary": iocs_summary,
         "mitre_attack_matrix": analysis["mitre_techniques"],
         "xai_report": analysis["xai_report"],
+        "trust_score": trust_result["overall_trust_score"],
+        "trust_grade": trust_result["trust_grade"],
+        "trust_score_breakdown": trust_result["trust_score_breakdown"],
+        "xai_audit_trail": trust_result["xai_audit_trail"],
+        "stack_match": stack_match,
+        "learned_rule": learned_rule,
         "agent_skill": agent_skill,
         "stix_json": stix_bundle,
     }
@@ -312,13 +432,46 @@ def run_ai_analysis(payload: AnalyzeRequest):
     )
 
     save_threat_report(report_data)
+    save_learned_skill_rule(
+        rule_data=learned_rule,
+        report_id=report_id,
+        article_id=article_id,
+        trust_score=trust_result["overall_trust_score"],
+    )
     if article_id:
         mark_article_analyzed(article_id)
+
+    live_sync_results: List[Dict[str, Any]] = []
+    if payload.auto_sync_projects:
+        projects_to_sync = [target_project] if (payload.project_id and target_project) else list_registered_projects()
+        for proj in projects_to_sync:
+            p_match = evaluate_article_stack_match(
+                title=title,
+                content=text,
+                project_techs=proj.get("tech_stack") or [],
+                runtime_versions=proj.get("runtime_versions") or {},
+            )
+            sync_out = sync_skill_package_to_project(
+                target_path=proj["target_path"],
+                skill_obj=agent_skill,
+                trust_audit=trust_result["trust_score_breakdown"],
+                xai_audit=trust_result["xai_audit_trail"],
+                learned_rule=learned_rule,
+                stack_match=p_match,
+            )
+            if sync_out.get("synced"):
+                update_project_synced_at(proj["project_id"])
+            live_sync_results.append({"project_id": proj["project_id"], "project_name": proj["project_name"], **sync_out})
 
     return {
         "status": "success",
         "report": report_data,
         "agent_skill": agent_skill,
+        "trust_score_breakdown": trust_result["trust_score_breakdown"],
+        "xai_audit_trail": trust_result["xai_audit_trail"],
+        "learned_rule": learned_rule,
+        "stack_match": stack_match,
+        "live_sync_results": live_sync_results,
         "defensive_actions": [a.to_dict() for a in planned_actions],
     }
 
@@ -372,8 +525,16 @@ def download_artifact_file(report_id: str, artifact_type: str):
         content = json.dumps(report, indent=2, ensure_ascii=False)
         filename = f"{report_id}_report.json"
         media_type = "application/json"
+    elif artifact_type == "trust_audit":
+        content = report.get("trust_audit_json") or "{}"
+        filename = f"{report_id}_trust_score_breakdown.json"
+        media_type = "application/json"
+    elif artifact_type == "xai_audit":
+        content = report.get("xai_audit_json") or "{}"
+        filename = f"{report_id}_xai_audit_trail.json"
+        media_type = "application/json"
     else:
-        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ tải skill, stix hoặc report")
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ tải skill, stix, report, trust_audit hoặc xai_audit")
 
     return Response(
         content=content,
@@ -505,6 +666,125 @@ def run_quick_demo_endpoint(payload: Optional[QuickDemoRequest] = None):
             f"Sinh Skill hợp lệ 100% AST. Thực thi {len(executed_actions)} hành động phòng thủ (Firewall, DNS, Quarantine) trong Sandbox."
         ),
     }
+
+
+# ==============================================================================
+# QUÉT DỰ ÁN MỤC TIÊU (3 LỚP / PHIÊN BẢN), ĐỒNG BỘ KỸ NĂNG SỐNG & QUẢN TRỊ DB (TUẦN 08)
+# ==============================================================================
+@app.post("/api/projects/scan-and-register")
+def scan_and_register_project(payload: ProjectScanRequest):
+    """
+    Quét thư mục dự án đích: phân loại 3 lớp 4 phân hệ (WEB/NETWORK/ENDPOINT/HARDWARE),
+    đọc phiên bản runtime & thư viện phụ thuộc thực tế, tránh quét nhầm thư mục kỹ năng.
+    """
+    classification = classify_project_3_layers(payload.target_path)
+    if classification["is_empty_project"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Thư mục không tồn tại hoặc chưa có mã nguồn / tệp khai báo công nghệ hợp lệ.",
+        )
+    saved = register_project(classification)
+    return {
+        "status": "success",
+        "project": saved,
+        "classification": classification,
+    }
+
+
+@app.get("/api/projects")
+def get_registered_projects_endpoint():
+    return {"projects": list_registered_projects()}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_registered_project_endpoint(project_id: str):
+    if not delete_registered_project(project_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án đã đăng ký.")
+    return {"status": "success", "deleted_project_id": project_id}
+
+
+@app.post("/api/projects/sync-live")
+def sync_live_skills_endpoint(payload: ProjectSyncRequest):
+    """
+    Đồng bộ trực tiếp bộ kỹ năng phòng thủ (SKILL.md, manifest.json, scripts/verify_threat.py,
+    references/trust_score_breakdown.json, references/xai_audit_trail.json) sang dự án đang bảo vệ.
+    """
+    if payload.report_id:
+        report = get_report_by_id(payload.report_id)
+    else:
+        reports = get_all_reports(limit=1)
+        report = reports[0] if reports else None
+
+    if not report:
+        raise HTTPException(status_code=404, detail="Chưa có báo cáo phân tích CTI nào để đồng bộ.")
+
+    if payload.project_id:
+        proj = get_registered_project_by_id(payload.project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Không tìm thấy dự án đích.")
+        projects = [proj]
+    else:
+        projects = list_registered_projects()
+        if not projects:
+            raise HTTPException(status_code=400, detail="Chưa có dự án nào được đăng ký bảo vệ.")
+
+    skill_obj = json.loads(report.get("agent_skill_json") or "{}")
+    trust_audit = json.loads(report.get("trust_audit_json") or "{}")
+    xai_audit = json.loads(report.get("xai_audit_json") or "{}")
+
+    rules = get_learned_skill_rules(limit=50)
+    matched_rule = next((r for r in rules if r.get("report_id") == report.get("report_id")), None)
+    if not matched_rule:
+        matched_rule = {
+            "rule_id": f"RULE-{report.get('report_id', 'SYNC')[-8:]}",
+            "title": report.get("title", "CTI Skill"),
+            "attack_type": report.get("title", "CTI Threat"),
+            "exploit_mechanism": report.get("executive_summary", ""),
+            "affected_components": "Project components",
+            "cves": (skill_obj.get("iocs_embedded") or {}).get("cves", []),
+            "code_audit_rules": [],
+            "remediation_steps": ["Rà soát mã nguồn và chạy scripts/verify_threat.py."],
+            "target_languages": [],
+        }
+
+    results = []
+    for proj in projects:
+        stack_match = evaluate_article_stack_match(
+            title=report.get("title") or "",
+            content=report.get("executive_summary") or "",
+            project_techs=proj.get("tech_stack") or [],
+            runtime_versions=proj.get("runtime_versions") or {},
+        )
+        res = sync_skill_package_to_project(
+            target_path=proj["target_path"],
+            skill_obj=skill_obj,
+            trust_audit=trust_audit,
+            xai_audit=xai_audit,
+            learned_rule=matched_rule,
+            stack_match=stack_match,
+        )
+        if res.get("synced"):
+            update_project_synced_at(proj["project_id"])
+        results.append({"project_id": proj["project_id"], "project_name": proj["project_name"], **res})
+
+    return {
+        "status": "success",
+        "report_id": report.get("report_id"),
+        "synced_projects": results,
+    }
+
+
+@app.get("/api/learned-rules")
+def get_learned_rules_endpoint(limit: int = Query(default=30, ge=1, le=200)):
+    """Danh sách các luật kiểm toán mã nguồn riêng cho từng bài báo trong bảng learned_skill_rules."""
+    return {"rules": get_learned_skill_rules(limit=limit)}
+
+
+@app.post("/api/admin/db-reset")
+def admin_reset_db_endpoint(payload: DbResetRequest):
+    """Cụm quản trị cơ sở dữ liệu: làm sạch bài cũ chưa phân tích hoặc đặt lại bảng trước phiên quét mới."""
+    res = reset_database_scope(payload.scope)
+    return {"status": "success", **res}
 
 
 # ==============================================================================

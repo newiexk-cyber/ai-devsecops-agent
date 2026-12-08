@@ -1679,3 +1679,48 @@ body {
     margin-top: 6px;
     border-radius: 0 4px 4px 0;
 }
+
+/* ==========================================================================
+   WEEK 8: 2-TIER ALERT BADGES (RED / YELLOW), 5-STEP WIZARD & TRUST AUDIT
+   ========================================================================== */
+.badge-alert-red {
+    background: rgba(239, 68, 68, 0.22);
+    color: #fca5a5;
+    border: 1px solid rgba(239, 68, 68, 0.65);
+    font-weight: 700;
+}
+.badge-alert-yellow {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    font-weight: 700;
+}
+.trust-summary-bar {
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    color: #a7f3d0;
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 0.85rem;
+    margin-bottom: 8px;
+}
+.wizard-steps-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+.wizard-step-pill {
+    background: rgba(15, 23, 42, 0.7);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #cbd5e1;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.78rem;
+}
+.wizard-step-pill.active {
+    background: rgba(16, 185, 129, 0.2);
+    border-color: rgba(16, 185, 129, 0.55);
+    color: #6ee7b7;
+    font-weight: 700;
+}

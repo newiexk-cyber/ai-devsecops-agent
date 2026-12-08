@@ -62,6 +62,8 @@ async function initApp() {
     await Promise.all([
         refreshSystemStatus(),
         loadFeeds(),
+        loadProjects(),
+        loadLearnedRules(),
         loadCorpusList(),
         loadLatestBenchmark(),
     ]);
@@ -80,6 +82,9 @@ function bindEvents() {
 
     const searchInput = document.getElementById('feedSearchInput');
     if (searchInput) searchInput.addEventListener('input', () => renderFeedList());
+
+    const selectHist = document.getElementById('selectHistoryMonths');
+    if (selectHist) selectHist.addEventListener('change', () => loadFeeds());
 
     const btnAnalyze = document.getElementById('btnRunAnalysis');
     if (btnAnalyze) btnAnalyze.addEventListener('click', runAnalysis);
@@ -137,6 +142,41 @@ function bindEvents() {
             window.location.href = `/api/download/${encodeURIComponent(state.currentReport.report_id)}/stix`;
         });
     }
+
+    const btnDlTrust = document.getElementById('btnDownloadTrustAudit');
+    if (btnDlTrust) {
+        btnDlTrust.addEventListener('click', () => {
+            if (!state.currentReport) return;
+            window.location.href = `/api/download/${encodeURIComponent(state.currentReport.report_id)}/trust_audit`;
+        });
+    }
+
+    const btnDlXai = document.getElementById('btnDownloadXaiAudit');
+    if (btnDlXai) {
+        btnDlXai.addEventListener('click', () => {
+            if (!state.currentReport) return;
+            window.location.href = `/api/download/${encodeURIComponent(state.currentReport.report_id)}/xai_audit`;
+        });
+    }
+
+    // Week 8: Project Scan, Live Sync & DB Admin
+    const btnScanProj = document.getElementById('btnScanProject');
+    if (btnScanProj) btnScanProj.addEventListener('click', scanAndRegisterProject);
+
+    const btnSyncAll = document.getElementById('btnSyncAllProjects');
+    if (btnSyncAll) btnSyncAll.addEventListener('click', syncCurrentSkillToProjects);
+
+    const btnSyncFromSkill = document.getElementById('btnSyncSkillToProjects');
+    if (btnSyncFromSkill) btnSyncFromSkill.addEventListener('click', syncCurrentSkillToProjects);
+
+    const btnRefreshRules = document.getElementById('btnRefreshLearnedRules');
+    if (btnRefreshRules) btnRefreshRules.addEventListener('click', loadLearnedRules);
+
+    const btnDbClean = document.getElementById('btnDbCleanUnanalyzed');
+    if (btnDbClean) btnDbClean.addEventListener('click', () => resetDbScope('articles_only'));
+
+    const btnDbReset = document.getElementById('btnDbResetReports');
+    if (btnDbReset) btnDbReset.addEventListener('click', () => resetDbScope('reports_and_rules'));
 
     // Corpus & Benchmark events
     const corpusList = document.getElementById('corpusArticleList');
@@ -203,7 +243,11 @@ async function refreshSystemStatus() {
 
 async function loadFeeds() {
     try {
-        const res = await fetch('/api/feeds?limit=80');
+        const months = document.getElementById('selectHistoryMonths')?.value || '';
+        const url = months
+            ? `/api/feeds?limit=80&history_months=${encodeURIComponent(months)}&balanced_monthly=true`
+            : '/api/feeds?limit=80';
+        const res = await fetch(url);
         const data = await res.json();
         state.feeds = data.articles || [];
         document.getElementById('navArticleCount').textContent = state.feeds.length;
@@ -235,10 +279,18 @@ function renderFeedList() {
         const analyzedBadge = item.is_analyzed
             ? '<span class="badge badge-verified">ĐÃ PHÂN TÍCH</span>'
             : '<span class="badge badge-date">MỚI</span>';
+        const alertLv = item.stack_match?.alert_level || 'NONE';
+        let tierBadge = '';
+        if (alertLv === 'RED') {
+            tierBadge = '<span class="badge badge-alert-red">ĐỎ • KHỚP PHIÊN BẢN</span>';
+        } else if (alertLv === 'YELLOW') {
+            tierBadge = '<span class="badge badge-alert-yellow">VÀNG • KHỚP STACK</span>';
+        }
         return `
             <div class="threat-card ${isSelected ? 'active' : ''}" data-id="${escapeHtml(item.id)}">
                 <div class="threat-card-top">
                     <span class="badge badge-vendor">${escapeHtml(item.source_name)}</span>
+                    ${tierBadge}
                     ${analyzedBadge}
                 </div>
                 <div class="threat-card-title">${escapeHtml(item.title)}</div>
@@ -399,6 +451,47 @@ function renderAnalysisReport(report) {
     mitreBox.innerHTML = mitre.length
         ? mitre.map(m => `<span class="evidence-chip">${escapeHtml(m.technique_id)} (${escapeHtml(m.technique_name)})</span>`).join('')
         : '<span class="evidence-chip">Không ánh xạ được kỹ thuật MITRE ATT&CK rõ ràng.</span>';
+
+    renderTrustScoreBreakdown(report.trust_score_breakdown, report.stack_match);
+    renderSkillLearnedRule(report.learned_rule);
+}
+
+function renderTrustScoreBreakdown(breakdown, stackMatch) {
+    const bar = document.getElementById('resTrustSummaryBar');
+    const list = document.getElementById('resTrustCriteriaList');
+    if (!bar || !list) return;
+    if (!breakdown || !breakdown.criteria) {
+        bar.textContent = 'Chưa chấm điểm tin cậy 4 tiêu chí.';
+        list.innerHTML = '';
+        return;
+    }
+    const alertInfo = stackMatch && stackMatch.alert_level !== 'NONE'
+        ? ` | Cảnh báo dự án: ${stackMatch.alert_level} (${stackMatch.summary})`
+        : '';
+    bar.innerHTML = `<strong>Điểm tin cậy: ${escapeHtml(breakdown.overall_trust_score)} / 100</strong> (${escapeHtml(breakdown.trust_grade)})${escapeHtml(alertInfo)}`;
+    list.innerHTML = breakdown.criteria.map(c => `
+        <div class="reasoning-step">
+            <strong>[${escapeHtml(c.id)}] ${escapeHtml(c.name)}</strong>: ${escapeHtml(c.score)} (Đóng góp: ${escapeHtml(c.weighted_contribution)}) — ${escapeHtml(c.explanation)}
+        </div>
+    `).join('');
+}
+
+function renderSkillLearnedRule(rule) {
+    const box = document.getElementById('skillLearnedRuleBox');
+    if (!box) return;
+    if (!rule) {
+        box.innerHTML = '<div class="reasoning-step">Chưa có luật kiểm toán tổng hợp cho bài báo này.</div>';
+        return;
+    }
+    const items = [
+        `Mã luật: ${rule.rule_id || '--'} | Chế độ tổng hợp: ${rule.synthesis_mode || '--'}`,
+        `Loại tấn công: ${rule.attack_type || '--'}`,
+        `Cơ chế khai thác: ${rule.exploit_mechanism || '--'}`,
+    ];
+    (rule.code_audit_rules || []).forEach((r, idx) => {
+        items.push(`Luật ${idx + 1} [${r.target_language || 'General'}]: ${r.rule_name} — Mẫu nguy hiểm: ${r.dangerous_pattern} => Vá lỗi: ${r.remediation}`);
+    });
+    box.innerHTML = items.map(line => `<div class="reasoning-step">${escapeHtml(line)}</div>`).join('');
 }
 
 function renderSkillStudio(skill) {
@@ -854,3 +947,170 @@ function renderBenchmarkResults(results) {
 }
 
 document.addEventListener('DOMContentLoaded', initApp);
+
+
+// ==============================================================================
+// WEEK 8: PROJECT SCAN (3-LAYER & RUNTIME VERSION), LIVE SKILL SYNC & DB ADMIN
+// ==============================================================================
+async function loadProjects() {
+    try {
+        const res = await fetch('/api/projects');
+        const data = await res.json();
+        const projects = data.projects || [];
+        const badge = document.getElementById('navProjectCount');
+        const counter = document.getElementById('lblRegisteredProjectsCount');
+        if (badge) badge.textContent = `${projects.length} dự án`;
+        if (counter) counter.textContent = `${projects.length} dự án`;
+
+        const box = document.getElementById('registeredProjectsList');
+        if (!box) return;
+        if (!projects.length) {
+            box.innerHTML = '<div class="details-empty"><p>Chưa có dự án nào được đăng ký. Nhập đường dẫn thư mục dự án phía trên để quét phiên bản &amp; kích hoạt đồng bộ kỹ năng sống.</p></div>';
+            return;
+        }
+
+        box.innerHTML = projects.map(p => {
+            const subs = (p.subsystems || []).map(s => `<span class="badge badge-vendor">${escapeHtml(s)}</span>`).join(' ');
+            const versions = Object.entries(p.runtime_versions || {})
+                .slice(0, 8)
+                .map(([k, v]) => `<span class="evidence-chip">${escapeHtml(k)}: ${escapeHtml(v)}</span>`)
+                .join('');
+            return `
+                <div class="threat-card">
+                    <div class="threat-card-top">
+                        <strong>${escapeHtml(p.project_name)}</strong>
+                        <div>${subs}</div>
+                    </div>
+                    <div class="threat-card-meta" style="margin:6px 0;">
+                        <span>${escapeHtml(p.target_path)}</span>
+                    </div>
+                    <div class="evidence-tags" style="margin-bottom:8px;">
+                        ${versions || '<span class="evidence-chip">Chưa rõ phiên bản</span>'}
+                    </div>
+                    <div class="threat-card-meta">
+                        <span>Đồng bộ gần nhất: ${escapeHtml(p.last_synced_at || 'Chưa đồng bộ')}</span>
+                        <button class="btn btn-outline-crimson btn-xs btn-del-project" data-project-id="${escapeHtml(p.project_id)}">Gỡ</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        box.querySelectorAll('.btn-del-project').forEach(btn => {
+            btn.addEventListener('click', () => deleteRegisteredProject(btn.dataset.projectId));
+        });
+    } catch (err) {
+        console.error('Load projects error:', err);
+    }
+}
+
+async function scanAndRegisterProject() {
+    const input = document.getElementById('inputProjectPath');
+    const targetPath = (input?.value || '').trim();
+    if (!targetPath) {
+        showToast('Vui lòng nhập đường dẫn thư mục dự án cần quét.');
+        return;
+    }
+    try {
+        const res = await fetch('/api/projects/scan-and-register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target_path: targetPath }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.detail || 'Không thể quét thư mục dự án.');
+            return;
+        }
+        showToast(`Đã quét & đăng ký dự án ${data.project.project_name} (${(data.project.tech_stack || []).length} công nghệ)!`);
+        await Promise.all([loadProjects(), loadFeeds(), refreshSystemStatus()]);
+    } catch (err) {
+        showToast('Lỗi kết nối API quét dự án.');
+    }
+}
+
+async function deleteRegisteredProject(projectId) {
+    try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+        if (res.ok) {
+            showToast(`Đã gỡ dự án ${projectId}.`);
+            await Promise.all([loadProjects(), loadFeeds(), refreshSystemStatus()]);
+        }
+    } catch (err) {
+        showToast('Lỗi khi gỡ dự án.');
+    }
+}
+
+async function syncCurrentSkillToProjects() {
+    try {
+        const payload = {
+            report_id: state.currentReport ? state.currentReport.report_id : null,
+        };
+        const res = await fetch('/api/projects/sync-live', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.detail || 'Đồng bộ thất bại.');
+            return;
+        }
+        const okCount = (data.synced_projects || []).filter(x => x.synced).length;
+        showToast(`Đã đồng bộ sống bộ kỹ năng SKILL.md sang ${okCount} dự án!`);
+        await loadProjects();
+    } catch (err) {
+        showToast('Lỗi kết nối API đồng bộ kỹ năng sống.');
+    }
+}
+
+async function loadLearnedRules() {
+    const box = document.getElementById('learnedRulesContainer');
+    if (!box) return;
+    try {
+        const res = await fetch('/api/learned-rules?limit=30');
+        const data = await res.json();
+        const rules = data.rules || [];
+        if (!rules.length) {
+            box.innerHTML = '<div class="reasoning-step">Chưa có luật kiểm toán nào trong bảng learned_skill_rules.</div>';
+            return;
+        }
+        box.innerHTML = rules.map(r => `
+            <div class="defense-action-card">
+                <div class="defense-action-header">
+                    <span class="action-type-badge action-type-net">${escapeHtml(r.rule_id)} &bull; ${escapeHtml(r.synthesis_mode)}</span>
+                    <span class="action-status-enforced">Trust: ${escapeHtml(r.trust_score)}/100</span>
+                </div>
+                <div style="font-size:0.86rem; font-weight:600; color:#f1f5f9; margin-bottom:4px;">${escapeHtml(r.attack_type || r.title)}</div>
+                <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">
+                    CVE: ${escapeHtml((r.cves || []).join(', ') || 'Không có')} | Ngôn ngữ: ${escapeHtml((r.target_languages || []).join(', ') || 'Đa nền tảng')}
+                </div>
+                ${(r.code_audit_rules || []).map(cr => `
+                    <div class="action-log-box">
+                        <strong>${escapeHtml(cr.rule_name)}</strong>: ${escapeHtml(cr.dangerous_pattern)} &rarr; ${escapeHtml(cr.remediation)}
+                    </div>
+                `).join('')}
+            </div>
+        `).join('');
+    } catch (err) {
+        console.error('Load learned rules error:', err);
+    }
+}
+
+async function resetDbScope(scope) {
+    try {
+        const res = await fetch('/api/admin/db-reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scope }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showToast(data.detail || 'Quản trị DB thất bại.');
+            return;
+        }
+        showToast(`Đã quản trị CSDL (${scope}) thành công.`);
+        await Promise.all([loadFeeds(), loadLearnedRules(), refreshSystemStatus()]);
+    } catch (err) {
+        showToast('Lỗi khi gọi API quản trị CSDL.');
+    }
+}
