@@ -17,6 +17,10 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from src.core.cti_agent import analyze_cti_article
 from src.core.skill_synthesizer import synthesize_cti_skill
 from src.security.benchmark.corpus_manager import DEFAULT_CORPUS_PATH, load_corpus
+from src.security.benchmark.error_analysis import (
+    analyze_benchmark_errors,
+    render_error_analysis_markdown,
+)
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 DEFAULT_REPORT_MD_PATH = ROOT_DIR / "data" / "benchmark" / "latest_benchmark_report.md"
@@ -216,6 +220,10 @@ def _render_markdown_report(results: Dict[str, Any]) -> str:
             )
         lines.append("")
 
+    error_analysis = results.get("error_analysis")
+    if error_analysis:
+        lines.append(render_error_analysis_markdown(error_analysis))
+
     return "\n".join(lines)
 
 
@@ -258,6 +266,10 @@ def evaluate_cti_benchmark(
         "verified_articles_evaluated": len(target_articles),
         "modes": mode_results,
     }
+    results["error_analysis"] = analyze_benchmark_errors(
+        results,
+        corpus_articles=target_articles,
+    )
 
     md_target = Path(report_md_path)
     md_target.parent.mkdir(parents=True, exist_ok=True)

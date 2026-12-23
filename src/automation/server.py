@@ -68,6 +68,7 @@ from src.security.benchmark.corpus_manager import (
     load_corpus,
     update_human_annotation,
 )
+from src.security.benchmark.error_analysis import analyze_benchmark_errors
 from src.security.benchmark.evaluator import (
     DEFAULT_REPORT_JSON_PATH,
     evaluate_cti_benchmark,
@@ -901,6 +902,50 @@ def get_latest_benchmark():
         return {"status": "not_run", "results": None}
     data = json.loads(DEFAULT_REPORT_JSON_PATH.read_text(encoding="utf-8"))
     return {"status": "success", "results": data}
+
+
+@app.get("/api/benchmark/error-analysis")
+def get_benchmark_error_analysis(top_n: int = Query(default=5, ge=1, le=50)):
+    """Phân tích nguyên nhân gốc FP/FN từ kết quả benchmark gần nhất."""
+    if not DEFAULT_REPORT_JSON_PATH.exists():
+        return {"status": "not_run", "error_analysis": None}
+    data = json.loads(DEFAULT_REPORT_JSON_PATH.read_text(encoding="utf-8"))
+    corpus = load_corpus(DEFAULT_CORPUS_PATH)
+    analysis = analyze_benchmark_errors(
+        data,
+        corpus_articles=corpus.get("articles", []),
+        top_n=top_n,
+    )
+    return {"status": "success", "error_analysis": analysis}
+
+
+@app.get("/api/defense-readiness")
+def get_defense_readiness_snapshot():
+    """Tổng hợp trạng thái sẵn sàng bảo vệ đồ án (CSDL, corpus 50 bài, kiểm chứng Fail-Closed)."""
+    db_stats = get_system_stats()
+    corpus = load_corpus(DEFAULT_CORPUS_PATH)
+    articles = corpus.get("articles", [])
+    verified = sum(
+        1 for a in articles if a.get("annotation_meta", {}).get("status") == "human_verified"
+    )
+    ollama = check_ollama_health()
+    return {
+        "status": "success",
+        "database": db_stats,
+        "corpus": {
+            "total_articles": len(articles),
+            "human_verified_count": verified,
+            "benchmark_report_exists": DEFAULT_REPORT_JSON_PATH.exists(),
+        },
+        "ollama_health": ollama,
+        "capabilities": {
+            "fail_closed_verification": True,
+            "ast_sandbox_verifier": True,
+            "xai_4_criteria_trust_scorer": True,
+            "live_skill_sync_5_steps": True,
+            "error_analysis_reporting": True,
+        },
+    }
 
 
 dashboard_dir = os.path.join(os.path.dirname(__file__), "dashboard")
